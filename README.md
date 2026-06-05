@@ -1,14 +1,13 @@
 # Workbench Lens
 
-Read-only local CLI for discovering stamped AI workbench repositories, then classifying pull requests from those workbenches and their registered code repos.
+Read-only local CLI for discovering stamped AI workbench repositories, classifying pull requests from those workbenches and their registered code repos, reducing artifact analytics, and rendering a local static dashboard.
 
 Implemented scope:
 
 - **WBL-PRD-001:** Workbench discovery and inventory → `data/workbenches.json`
 - **WBL-PRD-002:** AI PR attribution and delivery signals → `data/prs.json`
 - **WBL-PRD-003:** Artifact, epic, and health analytics → `data/analytics.json`
-
-Dashboard/report UX from WBL-PRD-004 is intentionally not implemented yet; WBL-PRD-003 only emits dashboard-ready JSON.
+- **WBL-PRD-004:** Local dashboard and report UX → `site/workbench-lens/`
 
 ## Requirements
 
@@ -28,6 +27,27 @@ Use the narrowest read-only token that can list target org repositories, read re
 Tokens are kept in memory only. Tokens are never written to `data/workbenches.json` or `data/prs.json`, never printed by the CLI, and never intentionally included in errors.
 
 ## Commands
+
+### One-command local dashboard flow
+
+`fetch` runs the read-only scan pipeline, writes normalized JSON, and precomputes enough PR data for the dashboard's default 90-day/all-time toggle without dashboard-time refetching. `build` writes the static bundle. `preview` serves it locally.
+
+```zsh
+export WORKBENCH_LENS_MODE=local
+export WORKBENCH_LENS_ORG=Invenco-Cloud-Systems-ICS
+python3 -m workbench_lens fetch
+python3 -m workbench_lens build
+python3 -m workbench_lens preview
+```
+
+Outputs:
+
+- `data/workbenches.json` — normalized inventory.
+- `data/prs.json` — PR attribution data. `fetch` writes all-time PR data so the dashboard can compute both windows locally.
+- `data/analytics.json` — artifact, epic, and health analytics.
+- `site/workbench-lens/index.html` plus `site/workbench-lens/assets/` — static dashboard bundle.
+
+The dashboard can be opened from the preview server or from the filesystem. It uses embedded precomputed JSON plus `assets/dashboard-data.json`; it does not call GitHub or any external host at render time.
 
 ### 1. Build workbench inventory
 
@@ -96,6 +116,27 @@ python3 -m workbench_lens analytics \
   --published-waiting-days 7
 ```
 
+### 4. Build and preview the local dashboard
+
+Build consumes existing JSON only. It does not instantiate a GitHub client, does not need a token, and writes a shareable static bundle containing generated dashboard JSON, HTML, CSS, and JavaScript. The bundle contains confidential org metadata; keep it local unless you intentionally share it.
+
+```zsh
+python3 -m workbench_lens build \
+  --inventory data/workbenches.json \
+  --prs-output data/prs.json \
+  --analytics-output data/analytics.json \
+  --dashboard-output site/workbench-lens
+
+python3 -m workbench_lens preview \
+  --dashboard-output site/workbench-lens \
+  --host 127.0.0.1 \
+  --port 8765
+```
+
+Dashboard sections render in this order: Action required, Overview, Lifecycle funnel, Workbenches, AI PRs, Artifacts and epics, Template health, Data quality, and Adoption highlights. Native controls, tables, links, and `<details>` drill-downs keep filters and evidence keyboard usable. Status color is always paired with text labels such as `Warning`, `Behind`, or `Clean`.
+
+The default dashboard window is 90 days. The all-time toggle reads the precomputed `all_time` window embedded in the bundle and never refetches.
+
 ### Test and syntax checks
 
 ```zsh
@@ -104,6 +145,7 @@ python3 -m compileall workbench_lens tests
 python3 -m workbench_lens --help
 python3 -m workbench_lens prs --help
 python3 -m workbench_lens analytics --help
+python3 -m workbench_lens build --help
 ```
 
 ## Configuration precedence
@@ -123,8 +165,13 @@ Workbench Lens loads config in this order:
 | Inventory input for PR scan | `--inventory data/workbenches.json` | `WORKBENCH_LENS_INVENTORY` | `inventory_path` | `data/workbenches.json` |
 | PR output | `--prs-output data/prs.json` | `WORKBENCH_LENS_PRS_OUTPUT` | `prs_output_path` | `data/prs.json` |
 | Analytics output | `--analytics-output data/analytics.json` | `WORKBENCH_LENS_ANALYTICS_OUTPUT` | `analytics_output_path` | `data/analytics.json` |
+| Dashboard output | `--dashboard-output site/workbench-lens` | `WORKBENCH_LENS_DASHBOARD_OUTPUT` | `dashboard_output_path` | `site/workbench-lens` |
 | PR window days | `--window-days 90` | `WORKBENCH_LENS_PR_WINDOW_DAYS` | `pr_window_days` | `90` |
 | All-time PR mode | `--all-time` / `--no-all-time` | `WORKBENCH_LENS_ALL_TIME` | `pr_all_time` | `false` |
+| Dashboard default window | `--default-window-days 90` | `WORKBENCH_LENS_DEFAULT_WINDOW_DAYS` | `default_window_days` | `90` |
+| Stale scan threshold | `--stale-scan-hours 24` | `WORKBENCH_LENS_STALE_SCAN_HOURS` | `stale_scan_hours` | `24` |
+| Preview host | `--host 127.0.0.1` | `WORKBENCH_LENS_PREVIEW_HOST` | `preview_host` | `127.0.0.1` |
+| Preview port | `--port 8765` | `WORKBENCH_LENS_PREVIEW_PORT` | `preview_port` | `8765` |
 | Stale draft days | `--stale-draft-days 14` | `WORKBENCH_LENS_STALE_DRAFT_DAYS` | `stale_draft_days` | `14` |
 | Published waiting days | `--published-waiting-days 7` | `WORKBENCH_LENS_PUBLISHED_WAITING_DAYS` | `published_waiting_days` | `7` |
 | Latest template version | `--latest-template-version 2026.06.05` | `WORKBENCH_LENS_LATEST_TEMPLATE_VERSION` | `latest_template_version` | unset |
@@ -159,7 +206,12 @@ PR attribution config example:
   "inventory_path": "data/workbenches.json",
   "prs_output_path": "data/prs.json",
   "analytics_output_path": "data/analytics.json",
+  "dashboard_output_path": "site/workbench-lens",
   "pr_window_days": 90,
+  "default_window_days": 90,
+  "stale_scan_hours": 24,
+  "preview_host": "127.0.0.1",
+  "preview_port": 8765,
   "pr_all_time": false,
   "stale_draft_days": 14,
   "published_waiting_days": 7,
@@ -371,6 +423,22 @@ Top-level shape:
 
 `data_quality` is `clean` when there are no analytics findings, `warnings` when non-fatal drift or missing metadata exists, and `error` when a fatal analytics parse/fetch condition is introduced later.
 
+
+### `site/workbench-lens/`
+
+Top-level shape:
+
+```text
+site/workbench-lens/
+├── index.html
+└── assets/
+    ├── dashboard-data.json
+    ├── dashboard.js
+    └── styles.css
+```
+
+`dashboard-data.json` contains precomputed `last_90_days` and `all_time` windows. The HTML embeds the same JSON for filesystem/offline rendering. The JavaScript reads only that embedded JSON; it does not use `fetch()` or call GitHub. PR rows omit author and body excerpt fields, and artifact rows omit raw `content`. Raw snapshots and API usage counters are not copied into the bundle.
+
 ### Offline analytics from cached JSON
 
 If `data/workbenches.json` includes:
@@ -395,8 +463,9 @@ then `python3 -m workbench_lens analytics ...` reduces analytics entirely offlin
 - Read-only GitHub APIs only.
 - No PR labels, comments, or issues are edited.
 - No individual contributor leaderboards are produced.
+- The dashboard omits PR author identities and contributor ranking views by default.
 - PR body excerpts are capped at 500 characters.
 - Commit message excerpts are capped at 200 characters.
-- Artifact bodies are parsed for metadata only and are never copied into `data/analytics.json`.
+- Artifact bodies are parsed for metadata only and are never copied into `data/analytics.json` or the dashboard bundle.
 - GitHub tokens and common token-like strings are redacted before storage.
-- Private repo names, PR titles, labels, and excerpts remain local in `data/` unless the user copies them elsewhere.
+- Private repo names, PR titles, labels, excerpts, and dashboard bundles remain local unless the user copies them elsewhere.

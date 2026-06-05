@@ -16,3 +16,6 @@ data/
 # Local worktrees
 .worktrees/
 worktrees/
+
+# Local dashboard bundles with confidential org metadata
+site/

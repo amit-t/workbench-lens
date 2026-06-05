@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "workbench-lens"
 version = "0.1.0"
-description = "Read-only workbench discovery and inventory CLI"
+description = "Read-only Workbench Lens scan, analytics, and local dashboard CLI"
 requires-python = ">=3.11"
 dependencies = []
 

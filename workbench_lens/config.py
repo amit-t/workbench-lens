@@ -18,11 +18,16 @@ DEFAULT_OUTPUT_PATH = Path("data/workbenches.json")
 DEFAULT_INVENTORY_PATH = DEFAULT_OUTPUT_PATH
 DEFAULT_PRS_OUTPUT_PATH = Path("data/prs.json")
 DEFAULT_ANALYTICS_OUTPUT_PATH = Path("data/analytics.json")
+DEFAULT_DASHBOARD_OUTPUT_PATH = Path("site/workbench-lens")
 DEFAULT_MODE = "local"
 DEFAULT_RAW_SNAPSHOTS = False
 DEFAULT_WRITE_ACTIONS = False
 DEFAULT_PR_WINDOW_DAYS = 90
 DEFAULT_PR_ALL_TIME = False
+DEFAULT_DASHBOARD_WINDOW_DAYS = 90
+DEFAULT_STALE_SCAN_HOURS = 24
+DEFAULT_PREVIEW_HOST = "127.0.0.1"
+DEFAULT_PREVIEW_PORT = 8765
 DEFAULT_STALE_DRAFT_DAYS = 14
 DEFAULT_PUBLISHED_WAITING_DAYS = 7
 DEFAULT_AI_ALIASES = [
@@ -80,11 +85,16 @@ class EffectiveConfig:
     inventory_path: Path = DEFAULT_INVENTORY_PATH
     prs_output_path: Path = DEFAULT_PRS_OUTPUT_PATH
     analytics_output_path: Path = DEFAULT_ANALYTICS_OUTPUT_PATH
+    dashboard_output_path: Path = DEFAULT_DASHBOARD_OUTPUT_PATH
     mode: str = DEFAULT_MODE
     raw_snapshots: bool = DEFAULT_RAW_SNAPSHOTS
     write_actions: bool = DEFAULT_WRITE_ACTIONS
     pr_window_days: int = DEFAULT_PR_WINDOW_DAYS
     pr_all_time: bool = DEFAULT_PR_ALL_TIME
+    default_window_days: int = DEFAULT_DASHBOARD_WINDOW_DAYS
+    stale_scan_hours: int = DEFAULT_STALE_SCAN_HOURS
+    preview_host: str = DEFAULT_PREVIEW_HOST
+    preview_port: int = DEFAULT_PREVIEW_PORT
     stale_draft_days: int = DEFAULT_STALE_DRAFT_DAYS
     published_waiting_days: int = DEFAULT_PUBLISHED_WAITING_DAYS
     latest_template_version: str | None = None
@@ -102,11 +112,16 @@ class EffectiveConfig:
             "inventory_path": str(self.inventory_path),
             "prs_output_path": str(self.prs_output_path),
             "analytics_output_path": str(self.analytics_output_path),
+            "dashboard_output_path": str(self.dashboard_output_path),
             "mode": self.mode,
             "raw_snapshots": self.raw_snapshots,
             "write_actions": self.write_actions,
             "pr_window_days": self.pr_window_days,
             "pr_all_time": self.pr_all_time,
+            "default_window_days": self.default_window_days,
+            "stale_scan_hours": self.stale_scan_hours,
+            "preview_host": self.preview_host,
+            "preview_port": self.preview_port,
             "stale_draft_days": self.stale_draft_days,
             "published_waiting_days": self.published_waiting_days,
             "latest_template_version": self.latest_template_version,
@@ -199,6 +214,14 @@ def load_config(
     )
     sources["analytics_output_path"] = analytics_output_source
 
+    dashboard_output_path, dashboard_output_source = _first_non_empty(
+        (args.dashboard_output, "cli"),
+        (env_map.get("WORKBENCH_LENS_DASHBOARD_OUTPUT"), "env"),
+        (_string_value(config_data.get("dashboard_output_path")), "config"),
+        (str(DEFAULT_DASHBOARD_OUTPUT_PATH), "default"),
+    )
+    sources["dashboard_output_path"] = dashboard_output_source
+
     mode, mode_source = _first_non_empty(
         (args.mode, "cli"),
         (env_map.get("WORKBENCH_LENS_MODE"), "env"),
@@ -240,6 +263,44 @@ def load_config(
         (DEFAULT_PR_ALL_TIME, "default"),
     )
     sources["pr_all_time"] = pr_all_time_source
+
+    default_window_days, default_window_source = _first_int(
+        (args.default_window_days, "cli"),
+        (env_map.get("WORKBENCH_LENS_DEFAULT_WINDOW_DAYS"), "env"),
+        (config_data.get("default_window_days"), "config"),
+        (DEFAULT_DASHBOARD_WINDOW_DAYS, "default"),
+    )
+    if default_window_days <= 0:
+        raise ConfigError("default_window_days must be greater than zero")
+    sources["default_window_days"] = default_window_source
+
+    stale_scan_hours, stale_scan_source = _first_int(
+        (args.stale_scan_hours, "cli"),
+        (env_map.get("WORKBENCH_LENS_STALE_SCAN_HOURS"), "env"),
+        (config_data.get("stale_scan_hours"), "config"),
+        (DEFAULT_STALE_SCAN_HOURS, "default"),
+    )
+    if stale_scan_hours <= 0:
+        raise ConfigError("stale_scan_hours must be greater than zero")
+    sources["stale_scan_hours"] = stale_scan_source
+
+    preview_host, preview_host_source = _first_non_empty(
+        (args.preview_host, "cli"),
+        (env_map.get("WORKBENCH_LENS_PREVIEW_HOST"), "env"),
+        (_string_value(config_data.get("preview_host")), "config"),
+        (DEFAULT_PREVIEW_HOST, "default"),
+    )
+    sources["preview_host"] = preview_host_source
+
+    preview_port, preview_port_source = _first_int(
+        (args.preview_port, "cli"),
+        (env_map.get("WORKBENCH_LENS_PREVIEW_PORT"), "env"),
+        (config_data.get("preview_port"), "config"),
+        (DEFAULT_PREVIEW_PORT, "default"),
+    )
+    if preview_port <= 0:
+        raise ConfigError("preview_port must be greater than zero")
+    sources["preview_port"] = preview_port_source
 
     stale_draft_days, stale_draft_source = _first_int(
         (args.stale_draft_days, "cli"),
@@ -300,11 +361,16 @@ def load_config(
         inventory_path=Path(inventory_path),
         prs_output_path=Path(prs_output_path),
         analytics_output_path=Path(analytics_output_path),
+        dashboard_output_path=Path(dashboard_output_path),
         mode=mode or DEFAULT_MODE,
         raw_snapshots=raw_snapshots,
         write_actions=write_actions,
         pr_window_days=pr_window_days,
         pr_all_time=pr_all_time,
+        default_window_days=default_window_days,
+        stale_scan_hours=stale_scan_hours,
+        preview_host=preview_host or DEFAULT_PREVIEW_HOST,
+        preview_port=preview_port,
         stale_draft_days=stale_draft_days,
         published_waiting_days=published_waiting_days,
         latest_template_version=latest_template_version,
@@ -326,6 +392,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--inventory", dest="inventory_path")
     parser.add_argument("--prs-output", "--pr-output", dest="prs_output")
     parser.add_argument("--analytics-output", dest="analytics_output")
+    parser.add_argument("--dashboard-output", dest="dashboard_output")
     parser.add_argument("--mode", dest="mode")
     parser.add_argument("--raw-snapshots", dest="raw_snapshots", action="store_true", default=None)
     parser.add_argument("--no-raw-snapshots", dest="raw_snapshots", action="store_false")
@@ -334,6 +401,10 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--window-days", dest="pr_window_days")
     parser.add_argument("--all-time", dest="pr_all_time", action="store_true", default=None)
     parser.add_argument("--no-all-time", dest="pr_all_time", action="store_false")
+    parser.add_argument("--default-window-days", dest="default_window_days")
+    parser.add_argument("--stale-scan-hours", dest="stale_scan_hours")
+    parser.add_argument("--host", "--preview-host", dest="preview_host")
+    parser.add_argument("--port", "--preview-port", dest="preview_port")
     parser.add_argument("--stale-draft-days", dest="stale_draft_days")
     parser.add_argument("--published-waiting-days", dest="published_waiting_days")
     parser.add_argument("--latest-template-version", dest="latest_template_version")
