@@ -19,6 +19,8 @@ GITHUB_API = "https://api.github.com"
 class GitHubClientProtocol(Protocol):
     def list_org_repos(self, org: str) -> list[dict[str, Any]]: ...
 
+    def list_repo_directory(self, org: str, repo: str, path: str, ref: str | None = None) -> list[dict[str, Any]]: ...
+
     def get_repo_text(self, org: str, repo: str, path: str, ref: str | None = None) -> str | None: ...
 
     def list_pull_requests(self, owner: str, repo: str, since: datetime | None = None) -> list[dict[str, Any]]: ...
@@ -28,6 +30,7 @@ class GitHubClientProtocol(Protocol):
 class ApiUsage:
     repo_list_requests: int = 0
     contents_requests: int = 0
+    contents_directory_requests: int = 0
     contents_missing: int = 0
     contents_errors: int = 0
     graphql_requests: int = 0
@@ -38,6 +41,7 @@ class ApiUsage:
         return {
             "repo_list_requests": self.repo_list_requests,
             "contents_requests": self.contents_requests,
+            "contents_directory_requests": self.contents_directory_requests,
             "contents_missing": self.contents_missing,
             "contents_errors": self.contents_errors,
             "graphql_requests": self.graphql_requests,
@@ -72,6 +76,39 @@ class GitHubRestClient:
                 break
             page += 1
         return repos
+
+    def list_repo_directory(self, org: str, repo: str, path: str, ref: str | None = None) -> list[dict[str, Any]]:
+        quoted_path = "/".join(urllib.parse.quote(part) for part in path.strip("/").split("/") if part)
+        url = f"{self.api_url}/repos/{urllib.parse.quote(org)}/{urllib.parse.quote(repo)}/contents/{quoted_path}"
+        if ref:
+            url = f"{url}?{urllib.parse.urlencode({'ref': ref})}"
+        self.usage.contents_directory_requests += 1
+        self.usage.contents_requests += 1
+        try:
+            data = self._request_json(url)
+        except GitHubNotFound:
+            self.usage.contents_missing += 1
+            return []
+        if isinstance(data, dict):
+            if data.get("type") in {"file", "dir"} and data.get("path"):
+                return [{"path": str(data["path"]), "type": str(data.get("type")), "name": str(data.get("name") or "")}]
+            self.usage.contents_errors += 1
+            raise GitHubError(f"contents response for {repo}/{path} is not a directory listing")
+        if not isinstance(data, list):
+            self.usage.contents_errors += 1
+            raise GitHubError(f"contents response for {repo}/{path} is not a directory listing")
+        entries: list[dict[str, Any]] = []
+        for item in data:
+            if not isinstance(item, dict) or not item.get("path") or not item.get("type"):
+                continue
+            entries.append(
+                {
+                    "path": str(item["path"]),
+                    "type": str(item["type"]),
+                    "name": str(item.get("name") or ""),
+                }
+            )
+        return entries
 
     def get_repo_text(self, org: str, repo: str, path: str, ref: str | None = None) -> str | None:
         quoted_path = "/".join(urllib.parse.quote(part) for part in path.split("/"))

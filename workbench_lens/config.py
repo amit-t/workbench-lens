@@ -17,11 +17,14 @@ DEFAULT_CONFIG_PATH = Path("workbench-lens.config.json")
 DEFAULT_OUTPUT_PATH = Path("data/workbenches.json")
 DEFAULT_INVENTORY_PATH = DEFAULT_OUTPUT_PATH
 DEFAULT_PRS_OUTPUT_PATH = Path("data/prs.json")
+DEFAULT_ANALYTICS_OUTPUT_PATH = Path("data/analytics.json")
 DEFAULT_MODE = "local"
 DEFAULT_RAW_SNAPSHOTS = False
 DEFAULT_WRITE_ACTIONS = False
 DEFAULT_PR_WINDOW_DAYS = 90
 DEFAULT_PR_ALL_TIME = False
+DEFAULT_STALE_DRAFT_DAYS = 14
+DEFAULT_PUBLISHED_WAITING_DAYS = 7
 DEFAULT_AI_ALIASES = [
     "ralph",
     "ralph-tui",
@@ -76,11 +79,15 @@ class EffectiveConfig:
     output_path: Path = DEFAULT_OUTPUT_PATH
     inventory_path: Path = DEFAULT_INVENTORY_PATH
     prs_output_path: Path = DEFAULT_PRS_OUTPUT_PATH
+    analytics_output_path: Path = DEFAULT_ANALYTICS_OUTPUT_PATH
     mode: str = DEFAULT_MODE
     raw_snapshots: bool = DEFAULT_RAW_SNAPSHOTS
     write_actions: bool = DEFAULT_WRITE_ACTIONS
     pr_window_days: int = DEFAULT_PR_WINDOW_DAYS
     pr_all_time: bool = DEFAULT_PR_ALL_TIME
+    stale_draft_days: int = DEFAULT_STALE_DRAFT_DAYS
+    published_waiting_days: int = DEFAULT_PUBLISHED_WAITING_DAYS
+    latest_template_version: str | None = None
     ai_aliases: list[str] = field(default_factory=lambda: list(DEFAULT_AI_ALIASES))
     non_people: list[str] = field(default_factory=lambda: list(DEFAULT_NON_PEOPLE))
     marker_patterns: dict[str, list[str]] = field(default_factory=lambda: _copy_marker_patterns(DEFAULT_MARKER_PATTERNS))
@@ -94,11 +101,15 @@ class EffectiveConfig:
             "output_path": str(self.output_path),
             "inventory_path": str(self.inventory_path),
             "prs_output_path": str(self.prs_output_path),
+            "analytics_output_path": str(self.analytics_output_path),
             "mode": self.mode,
             "raw_snapshots": self.raw_snapshots,
             "write_actions": self.write_actions,
             "pr_window_days": self.pr_window_days,
             "pr_all_time": self.pr_all_time,
+            "stale_draft_days": self.stale_draft_days,
+            "published_waiting_days": self.published_waiting_days,
+            "latest_template_version": self.latest_template_version,
             "ai_aliases": list(self.ai_aliases),
             "non_people": list(self.non_people),
             "marker_patterns": _copy_marker_patterns(self.marker_patterns),
@@ -180,6 +191,14 @@ def load_config(
     )
     sources["prs_output_path"] = prs_output_source
 
+    analytics_output_path, analytics_output_source = _first_non_empty(
+        (args.analytics_output, "cli"),
+        (env_map.get("WORKBENCH_LENS_ANALYTICS_OUTPUT"), "env"),
+        (_string_value(config_data.get("analytics_output_path")), "config"),
+        (str(DEFAULT_ANALYTICS_OUTPUT_PATH), "default"),
+    )
+    sources["analytics_output_path"] = analytics_output_source
+
     mode, mode_source = _first_non_empty(
         (args.mode, "cli"),
         (env_map.get("WORKBENCH_LENS_MODE"), "env"),
@@ -222,6 +241,34 @@ def load_config(
     )
     sources["pr_all_time"] = pr_all_time_source
 
+    stale_draft_days, stale_draft_source = _first_int(
+        (args.stale_draft_days, "cli"),
+        (env_map.get("WORKBENCH_LENS_STALE_DRAFT_DAYS"), "env"),
+        (config_data.get("stale_draft_days"), "config"),
+        (DEFAULT_STALE_DRAFT_DAYS, "default"),
+    )
+    if stale_draft_days <= 0:
+        raise ConfigError("stale_draft_days must be greater than zero")
+    sources["stale_draft_days"] = stale_draft_source
+
+    published_waiting_days, published_waiting_source = _first_int(
+        (args.published_waiting_days, "cli"),
+        (env_map.get("WORKBENCH_LENS_PUBLISHED_WAITING_DAYS"), "env"),
+        (config_data.get("published_waiting_days"), "config"),
+        (DEFAULT_PUBLISHED_WAITING_DAYS, "default"),
+    )
+    if published_waiting_days <= 0:
+        raise ConfigError("published_waiting_days must be greater than zero")
+    sources["published_waiting_days"] = published_waiting_source
+
+    latest_template_version, latest_template_source = _first_non_empty(
+        (args.latest_template_version, "cli"),
+        (env_map.get("WORKBENCH_LENS_LATEST_TEMPLATE_VERSION"), "env"),
+        (_string_value(config_data.get("latest_template_version")), "config"),
+        (None, "default"),
+    )
+    sources["latest_template_version"] = latest_template_source
+
     ai_aliases, ai_alias_source = _first_string_list(
         (_string_list_from_cli(args.ai_alias), "cli"),
         (_split_list(env_map.get("WORKBENCH_LENS_AI_ALIASES")), "env"),
@@ -252,11 +299,15 @@ def load_config(
         output_path=Path(output_path),
         inventory_path=Path(inventory_path),
         prs_output_path=Path(prs_output_path),
+        analytics_output_path=Path(analytics_output_path),
         mode=mode or DEFAULT_MODE,
         raw_snapshots=raw_snapshots,
         write_actions=write_actions,
         pr_window_days=pr_window_days,
         pr_all_time=pr_all_time,
+        stale_draft_days=stale_draft_days,
+        published_waiting_days=published_waiting_days,
+        latest_template_version=latest_template_version,
         ai_aliases=_normalize_strings(ai_aliases),
         non_people=_normalize_strings(non_people),
         marker_patterns=marker_patterns,
@@ -274,6 +325,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--output", dest="output")
     parser.add_argument("--inventory", dest="inventory_path")
     parser.add_argument("--prs-output", "--pr-output", dest="prs_output")
+    parser.add_argument("--analytics-output", dest="analytics_output")
     parser.add_argument("--mode", dest="mode")
     parser.add_argument("--raw-snapshots", dest="raw_snapshots", action="store_true", default=None)
     parser.add_argument("--no-raw-snapshots", dest="raw_snapshots", action="store_false")
@@ -282,6 +334,9 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--window-days", dest="pr_window_days")
     parser.add_argument("--all-time", dest="pr_all_time", action="store_true", default=None)
     parser.add_argument("--no-all-time", dest="pr_all_time", action="store_false")
+    parser.add_argument("--stale-draft-days", dest="stale_draft_days")
+    parser.add_argument("--published-waiting-days", dest="published_waiting_days")
+    parser.add_argument("--latest-template-version", dest="latest_template_version")
     parser.add_argument("--ai-alias", "--ai-aliases", dest="ai_alias", action="append", default=[])
     parser.add_argument("--non-person", "--non-people", dest="non_person", action="append", default=[])
     parser.add_argument("--marker-pattern", dest="marker_pattern", action="append", default=[])

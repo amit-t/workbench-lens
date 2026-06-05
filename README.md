@@ -6,8 +6,9 @@ Implemented scope:
 
 - **WBL-PRD-001:** Workbench discovery and inventory → `data/workbenches.json`
 - **WBL-PRD-002:** AI PR attribution and delivery signals → `data/prs.json`
+- **WBL-PRD-003:** Artifact, epic, and health analytics → `data/analytics.json`
 
-Future PRDs for artifact health and dashboard UX are intentionally not implemented yet.
+Dashboard/report UX from WBL-PRD-004 is intentionally not implemented yet; WBL-PRD-003 only emits dashboard-ready JSON.
 
 ## Requirements
 
@@ -74,6 +75,27 @@ python3 -m workbench_lens prs \
   --marker-pattern 'branch=^codex/'
 ```
 
+### 3. Compute artifact, epic, and health analytics
+
+Analytics consumes the inventory and PR outputs. If `data/workbenches.json` already contains a cached `artifact_files[]` collection, reduction is fully offline. If the cache is absent, the command fetches artifact paths and metadata contents from verified workbench repositories only, then writes reduced analytics without copying artifact bodies.
+
+```zsh
+python3 -m workbench_lens analytics \
+  --org Invenco-Cloud-Systems-ICS \
+  --inventory data/workbenches.json \
+  --prs-output data/prs.json \
+  --analytics-output data/analytics.json \
+  --latest-template-version 2026.06.05
+```
+
+Tune lifecycle thresholds:
+
+```zsh
+python3 -m workbench_lens analytics \
+  --stale-draft-days 14 \
+  --published-waiting-days 7
+```
+
 ### Test and syntax checks
 
 ```zsh
@@ -81,6 +103,7 @@ python3 -m unittest discover -s tests -v
 python3 -m compileall workbench_lens tests
 python3 -m workbench_lens --help
 python3 -m workbench_lens prs --help
+python3 -m workbench_lens analytics --help
 ```
 
 ## Configuration precedence
@@ -99,8 +122,12 @@ Workbench Lens loads config in this order:
 | Inventory output | `--output data/workbenches.json` | `WORKBENCH_LENS_OUTPUT` | `output_path` | `data/workbenches.json` |
 | Inventory input for PR scan | `--inventory data/workbenches.json` | `WORKBENCH_LENS_INVENTORY` | `inventory_path` | `data/workbenches.json` |
 | PR output | `--prs-output data/prs.json` | `WORKBENCH_LENS_PRS_OUTPUT` | `prs_output_path` | `data/prs.json` |
+| Analytics output | `--analytics-output data/analytics.json` | `WORKBENCH_LENS_ANALYTICS_OUTPUT` | `analytics_output_path` | `data/analytics.json` |
 | PR window days | `--window-days 90` | `WORKBENCH_LENS_PR_WINDOW_DAYS` | `pr_window_days` | `90` |
 | All-time PR mode | `--all-time` / `--no-all-time` | `WORKBENCH_LENS_ALL_TIME` | `pr_all_time` | `false` |
+| Stale draft days | `--stale-draft-days 14` | `WORKBENCH_LENS_STALE_DRAFT_DAYS` | `stale_draft_days` | `14` |
+| Published waiting days | `--published-waiting-days 7` | `WORKBENCH_LENS_PUBLISHED_WAITING_DAYS` | `published_waiting_days` | `7` |
+| Latest template version | `--latest-template-version 2026.06.05` | `WORKBENCH_LENS_LATEST_TEMPLATE_VERSION` | `latest_template_version` | unset |
 | AI aliases | `--ai-alias ralph[bot]` | `WORKBENCH_LENS_AI_ALIASES=ralph,codex` | `ai_aliases` | ralph, Claude, Devin, Codex defaults |
 | Non-person accounts | `--non-person github-actions[bot]` | `WORKBENCH_LENS_NON_PEOPLE=github-actions[bot]` | `non_people` | GitHub Actions, Dependabot, Renovate defaults |
 | Marker regexes | `--marker-pattern 'branch=^codex/'` | JSON or comma list in `WORKBENCH_LENS_MARKER_PATTERNS` | `marker_patterns` | body/branch/title/commit AI markers |
@@ -131,8 +158,12 @@ PR attribution config example:
   "org": "Invenco-Cloud-Systems-ICS",
   "inventory_path": "data/workbenches.json",
   "prs_output_path": "data/prs.json",
+  "analytics_output_path": "data/analytics.json",
   "pr_window_days": 90,
   "pr_all_time": false,
+  "stale_draft_days": 14,
+  "published_waiting_days": 7,
+  "latest_template_version": "2026.06.05",
   "ai_aliases": ["ralph", "claude", "devin", "codex", "ralph-prod[bot]"],
   "non_people": ["github-actions[bot]", "dependabot[bot]", "renovate[bot]"],
   "marker_patterns": {
@@ -195,6 +226,43 @@ Classification buckets:
 | `unknown` | Missing author or non-person automation with no AI marker. Non-person automation is not counted as known AI by default. |
 
 Every PR records `confidence` and `reasons[]` with stable reason codes such as `author_match`, `body_marker`, `branch_marker`, `title_marker`, `commit_marker`, `non_person_automation`, and `human_author_no_marker`.
+
+## WBL-PRD-003 analytics behavior
+
+Analytics uses `data/workbenches.json` and `data/prs.json`; it does not re-run org discovery or PR classification. It recognizes these artifact roots in verified workbench repos:
+
+- `product/context-library/epics/`
+- `product/outputs/prds/`
+- `design/outputs/screens/`
+- `design/outputs/handoffs/`
+- `engineering/outputs/specs/`
+- `engineering/outputs/tdd/`
+- `engineering/outputs/erd/`
+- `engineering/outputs/adrs/`
+- `qa/outputs/bdd/`
+- `qa/outputs/test-plan/`
+- `qa/outputs/test-cases/`
+- `qa/outputs/test-spec/`
+- `qa/outputs/test-erd/`
+
+For each artifact file, Lens parses frontmatter or header metadata for `id`, `title`, `status`, `target_repos`, `precision_mode`, `grilled`, `created`, `prd`/`prd_id`, and `epic`/`epic_id`. Artifact bodies are discarded after metadata extraction.
+
+Analytics reconciles artifact metadata with `.workbench-state/approved.json`, `published.json`, and `rejected.json`. Findings include `approved_ledger_missing_file`, `file_status_not_in_ledger`, `ledger_status_disagrees`, `missing_target_repos`, `target_repo_unknown`, `missing_grill_receipt`, `precision_mode_missing`, `stale_draft`, `stale_published_waiting_approval`, and `unknown_artifact_shape`.
+
+Computed health includes:
+
+- PRD funnel counts: draft, published, approved, rejected.
+- Artifact counts by type and status.
+- Median artifact age by lifecycle stage.
+- Stale draft and published-awaiting-approval counts.
+- Grill receipt and precision-mode coverage.
+- Target repo coverage from parsed `project.conf` registered repos.
+- Template drift: `current`, `behind`, or `unknown`.
+- Graphify coverage and precision-mode config from inventory.
+- PRD downstream coverage for design, eng spec, TDD, BDD, test plan, test cases, test spec, Ralph plan evidence, and PR evidence.
+- Epic evidence tiers: `tier_0_no_evidence`, `tier_1_planning_complete`, `tier_2_execution_started`, `tier_3_code_merged`; `tier_4_jira_confirmed` is reserved and not emitted in MVP.
+
+Evidence tiers are evidence labels, not completion claims. A PRD/epic is never labeled complete unless future Jira integration supplies that proof.
 
 ## Output files
 
@@ -277,6 +345,51 @@ Top-level shape:
 
 Each `pull_requests[]` row includes repo scope, PR identity, author, timestamps, labels, capped/redacted body excerpt, review counts, commit author/message excerpts, classification, confidence, reasons, and merge-latency signals.
 
+### `data/analytics.json`
+
+Top-level shape:
+
+```json
+{
+  "org": "Invenco-Cloud-Systems-ICS",
+  "generated_at": "2026-06-05T00:00:00Z",
+  "inventory_fetched_at": "2026-06-05T00:00:00Z",
+  "prs_fetched_at": "2026-06-05T00:00:00Z",
+  "config_effective": {},
+  "summary": {},
+  "workbench_metrics": [],
+  "artifact_metrics": [],
+  "prd_coverage": [],
+  "epic_evidence": [],
+  "template_health": [],
+  "findings": [],
+  "data_quality": {}
+}
+```
+
+`artifact_metrics[]` stores metadata only: workbench repo, path, artifact type, id, title, status, timestamps/age, target repos, precision/grill metadata, related PRD, epic id, ledger statuses, stale flag, and metadata quality. It does not store artifact body text.
+
+`data_quality` is `clean` when there are no analytics findings, `warnings` when non-fatal drift or missing metadata exists, and `error` when a fatal analytics parse/fetch condition is introduced later.
+
+### Offline analytics from cached JSON
+
+If `data/workbenches.json` includes:
+
+```json
+{
+  "artifact_files": [
+    {
+      "workbench_repo": "wb-payments",
+      "workbench_full_name": "Invenco-Cloud-Systems-ICS/wb-payments",
+      "path": "product/outputs/prds/WBL-PRD-001.md",
+      "content": "---\\nid: WBL-PRD-001\\nstatus: approved\\n---\\n..."
+    }
+  ]
+}
+```
+
+then `python3 -m workbench_lens analytics ...` reduces analytics entirely offline from cached normalized JSON. The resulting `data/analytics.json` still omits `content` and artifact bodies.
+
 ## Privacy and safety
 
 - Read-only GitHub APIs only.
@@ -284,5 +397,6 @@ Each `pull_requests[]` row includes repo scope, PR identity, author, timestamps,
 - No individual contributor leaderboards are produced.
 - PR body excerpts are capped at 500 characters.
 - Commit message excerpts are capped at 200 characters.
+- Artifact bodies are parsed for metadata only and are never copied into `data/analytics.json`.
 - GitHub tokens and common token-like strings are redacted before storage.
 - Private repo names, PR titles, labels, and excerpts remain local in `data/` unless the user copies them elsewhere.
