@@ -1,0 +1,13 @@
+{
+  "org": "Invenco-Cloud-Systems-ICS",
+  "repo_prefixes": ["wb-", "workbench-"],
+  "output_path": "data/workbenches.json",
+  "mode": "local",
+  "raw_snapshots": false,
+  "write_actions": false,
+  "orgs": {
+    "Invenco-Cloud-Systems-ICS": {
+      "repo_prefixes": ["wb-", "workbench-"]
+    }
+  }
+}
