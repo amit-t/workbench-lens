@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "workbench-lens"
+version = "0.1.0"
+description = "Read-only workbench discovery and inventory CLI"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+workbench-lens = "workbench_lens.cli:main_entry"
