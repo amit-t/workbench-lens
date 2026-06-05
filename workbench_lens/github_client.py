@@ -10,6 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol
 
 GITHUB_API = "https://api.github.com"
@@ -20,6 +21,8 @@ class GitHubClientProtocol(Protocol):
 
     def get_repo_text(self, org: str, repo: str, path: str, ref: str | None = None) -> str | None: ...
 
+    def list_pull_requests(self, owner: str, repo: str, since: datetime | None = None) -> list[dict[str, Any]]: ...
+
 
 @dataclass(slots=True)
 class ApiUsage:
@@ -27,6 +30,9 @@ class ApiUsage:
     contents_requests: int = 0
     contents_missing: int = 0
     contents_errors: int = 0
+    graphql_requests: int = 0
+    pr_list_requests: int = 0
+    pr_list_errors: int = 0
 
     def to_json(self) -> dict[str, int]:
         return {
@@ -34,6 +40,9 @@ class ApiUsage:
             "contents_requests": self.contents_requests,
             "contents_missing": self.contents_missing,
             "contents_errors": self.contents_errors,
+            "graphql_requests": self.graphql_requests,
+            "pr_list_requests": self.pr_list_requests,
+            "pr_list_errors": self.pr_list_errors,
         }
 
 
@@ -92,6 +101,50 @@ class GitHubRestClient:
             self.usage.contents_errors += 1
             raise GitHubError(f"contents response for {repo}/{path} could not be decoded") from exc
 
+    def list_pull_requests(self, owner: str, repo: str, since: datetime | None = None) -> list[dict[str, Any]]:
+        """List pull requests for one repository through GitHub GraphQL.
+
+        Results are ordered by ``updatedAt`` descending. For rolling windows the
+        caller still performs exact inclusion filtering, but this method stops
+        pagination once updated timestamps are older than ``since``.
+        """
+
+        prs: list[dict[str, Any]] = []
+        after: str | None = None
+        while True:
+            self.usage.pr_list_requests += 1
+            data = self._request_graphql(_PULL_REQUESTS_QUERY, {"owner": owner, "name": repo, "after": after})
+            repository = data.get("repository") if isinstance(data, dict) else None
+            if repository is None:
+                self.usage.pr_list_errors += 1
+                raise GitHubNotFound(f"GitHub repository not found: {owner}/{repo}")
+            if not isinstance(repository, dict):
+                self.usage.pr_list_errors += 1
+                raise GitHubError(f"GitHub repository response for {owner}/{repo} is not an object")
+            pull_requests = repository.get("pullRequests")
+            if not isinstance(pull_requests, dict):
+                self.usage.pr_list_errors += 1
+                raise GitHubError(f"GitHub pullRequests response for {owner}/{repo} is not an object")
+            nodes = pull_requests.get("nodes")
+            if not isinstance(nodes, list):
+                self.usage.pr_list_errors += 1
+                raise GitHubError(f"GitHub pullRequests nodes for {owner}/{repo} is not a list")
+
+            normalized_page = [_normalize_pull_request(node) for node in nodes if isinstance(node, dict)]
+            prs.extend(normalized_page)
+
+            page_info = pull_requests.get("pageInfo") if isinstance(pull_requests.get("pageInfo"), dict) else {}
+            has_next_page = bool(page_info.get("hasNextPage"))
+            after = page_info.get("endCursor") if isinstance(page_info.get("endCursor"), str) else None
+
+            if since and normalized_page:
+                oldest_updated = min((_parse_graphql_datetime(pr.get("updated_at")) for pr in normalized_page), default=None)
+                if oldest_updated and oldest_updated < since:
+                    break
+            if not has_next_page or not after:
+                break
+        return prs
+
     def _request_json(self, url: str) -> Any:
         request = urllib.request.Request(url, headers=self._headers())
         try:
@@ -108,6 +161,42 @@ class GitHubRestClient:
             return json.loads(body)
         except json.JSONDecodeError as exc:
             raise GitHubError("GitHub response was not valid JSON") from exc
+
+    def _request_graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        body = json.dumps({"query": query, "variables": variables}).encode("utf-8")
+        request = urllib.request.Request(
+            f"{self.api_url.rstrip('/')}/graphql",
+            data=body,
+            headers={**self._headers(), "Content-Type": "application/json"},
+            method="POST",
+        )
+        self.usage.graphql_requests += 1
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                response_body = response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise GitHubNotFound("GitHub GraphQL resource not found") from exc
+            message = _safe_http_error_message(exc)
+            raise GitHubError(message) from exc
+        except urllib.error.URLError as exc:
+            raise GitHubError(_redact(f"GitHub GraphQL request failed: {exc.reason}", self.token)) from exc
+        try:
+            payload = json.loads(response_body)
+        except json.JSONDecodeError as exc:
+            raise GitHubError("GitHub GraphQL response was not valid JSON") from exc
+        if not isinstance(payload, dict):
+            raise GitHubError("GitHub GraphQL response was not an object")
+        errors = payload.get("errors")
+        if errors:
+            if _graphql_has_not_found(errors):
+                raise GitHubNotFound("GitHub GraphQL resource not found")
+            safe_errors = _safe_graphql_errors(errors)
+            raise GitHubError(f"GitHub GraphQL returned errors: {safe_errors}")
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise GitHubError("GitHub GraphQL response missing data object")
+        return data
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -160,3 +249,167 @@ def _redact(message: str, token: str | None) -> str:
     if token:
         return message.replace(token, "[REDACTED]")
     return message
+
+
+_PULL_REQUESTS_QUERY = """
+query WorkbenchLensPullRequests($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 100, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}, states: [OPEN, CLOSED, MERGED]) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      nodes {
+        number
+        title
+        url
+        state
+        baseRefName
+        headRefName
+        createdAt
+        updatedAt
+        mergedAt
+        closedAt
+        bodyText
+        author {
+          login
+          __typename
+        }
+        mergeCommit {
+          oid
+        }
+        labels(first: 50) {
+          nodes {
+            name
+          }
+        }
+        reviews(first: 1) {
+          totalCount
+        }
+        reviewRequests(first: 1) {
+          totalCount
+        }
+        commits(first: 20) {
+          nodes {
+            commit {
+              message
+              author {
+                name
+                email
+                user {
+                  login
+                  __typename
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def _normalize_pull_request(node: dict[str, Any]) -> dict[str, Any]:
+    author = node.get("author") if isinstance(node.get("author"), dict) else {}
+    merge_commit = node.get("mergeCommit") if isinstance(node.get("mergeCommit"), dict) else {}
+    labels = node.get("labels") if isinstance(node.get("labels"), dict) else {}
+    reviews = node.get("reviews") if isinstance(node.get("reviews"), dict) else {}
+    review_requests = node.get("reviewRequests") if isinstance(node.get("reviewRequests"), dict) else {}
+    commits = node.get("commits") if isinstance(node.get("commits"), dict) else {}
+    return {
+        "number": node.get("number"),
+        "title": node.get("title") or "",
+        "url": node.get("url"),
+        "state": node.get("state"),
+        "base_branch": node.get("baseRefName"),
+        "head_branch": node.get("headRefName"),
+        "created_at": node.get("createdAt"),
+        "updated_at": node.get("updatedAt"),
+        "merged_at": node.get("mergedAt"),
+        "closed_at": node.get("closedAt"),
+        "body": node.get("bodyText") or "",
+        "author": {
+            "login": author.get("login"),
+            "type": author.get("__typename"),
+        },
+        "merge_commit_sha": merge_commit.get("oid"),
+        "labels": _normalize_label_nodes(labels.get("nodes")),
+        "review_count": _safe_int(reviews.get("totalCount")),
+        "requested_review_count": _safe_int(review_requests.get("totalCount")),
+        "commits": _normalize_commit_nodes(commits.get("nodes")),
+    }
+
+
+def _normalize_label_nodes(nodes: Any) -> list[str]:
+    if not isinstance(nodes, list):
+        return []
+    labels: list[str] = []
+    for node in nodes:
+        if isinstance(node, dict) and node.get("name"):
+            labels.append(str(node["name"]))
+    return labels
+
+
+def _normalize_commit_nodes(nodes: Any) -> list[dict[str, Any]]:
+    if not isinstance(nodes, list):
+        return []
+    commits: list[dict[str, Any]] = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        commit = node.get("commit") if isinstance(node.get("commit"), dict) else {}
+        author = commit.get("author") if isinstance(commit.get("author"), dict) else {}
+        user = author.get("user") if isinstance(author.get("user"), dict) else {}
+        commits.append(
+            {
+                "message": commit.get("message") or "",
+                "author": {
+                    "name": author.get("name"),
+                    "email": author.get("email"),
+                    "login": user.get("login"),
+                    "type": user.get("__typename"),
+                },
+            }
+        )
+    return commits
+
+
+def _safe_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_graphql_datetime(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _safe_graphql_errors(errors: Any) -> str:
+    if not isinstance(errors, list):
+        return "unknown GraphQL error"
+    messages: list[str] = []
+    for error in errors[:3]:
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            messages.append(error["message"])
+    return "; ".join(messages) or "unknown GraphQL error"
+
+
+def _graphql_has_not_found(errors: Any) -> bool:
+    if not isinstance(errors, list):
+        return False
+    for error in errors:
+        if not isinstance(error, dict):
+            continue
+        if str(error.get("type") or "").upper() == "NOT_FOUND":
+            return True
+        if "not found" in str(error.get("message") or "").lower():
+            return True
+    return False

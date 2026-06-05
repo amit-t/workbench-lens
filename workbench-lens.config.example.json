@@ -2,6 +2,18 @@
   "org": "Invenco-Cloud-Systems-ICS",
   "repo_prefixes": ["wb-", "workbench-"],
   "output_path": "data/workbenches.json",
+  "inventory_path": "data/workbenches.json",
+  "prs_output_path": "data/prs.json",
+  "pr_window_days": 90,
+  "pr_all_time": false,
+  "ai_aliases": ["ralph", "ralph-tui", "claude", "claude-code", "devin", "codex", "openai-codex"],
+  "non_people": ["github-actions", "github-actions[bot]", "dependabot", "dependabot[bot]", "renovate", "renovate[bot]"],
+  "marker_patterns": {
+    "body": ["\\bralph(?:-tui)?\\b", "\\bclaude(?:\\s+code)?\\b", "\\bdevin\\b", "\\bcodex\\b"],
+    "branch": ["^(?:ralph|claude|devin|codex)(?:/|-)", "(?:^|/)(?:ralph|claude|devin|codex)(?:/|-)", "^codex/"],
+    "title": ["\\b(?:ralph|claude|devin|codex)\\b"],
+    "commit_message": ["co-authored-by:.*(?:ralph|claude|devin|codex)", "\\bralph(?:-tui)?\\b", "\\bcodex\\b"]
+  },
   "mode": "local",
   "raw_snapshots": false,
   "write_actions": false,
