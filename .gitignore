@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+
+# Local confidential scan output
+data/
+
+# Local worktrees
+.worktrees/
+worktrees/
+
+# Local dashboard bundles with confidential org metadata
+site/
